@@ -14,6 +14,9 @@ class Tracker(ABC):
     @abstractmethod
     async def fetch_issue_states_by_ids(self, issue_ids: list[str]) -> list[Issue]: ...
 
+    @abstractmethod
+    async def fetch_issue_by_identifier(self, identifier: str) -> Issue | None: ...
+
 
 class MemoryTracker(Tracker):
     def __init__(self) -> None:
@@ -26,6 +29,13 @@ class MemoryTracker(Tracker):
 
     async def fetch_issue_states_by_ids(self, issue_ids: list[str]) -> list[Issue]:
         return [i for i in self._issues if i.id in issue_ids]
+
+    async def fetch_issue_by_identifier(self, identifier: str) -> Issue | None:
+        key = identifier.strip().upper()
+        for i in self._issues:
+            if i.identifier.upper() == key:
+                return i
+        return None
 
 
 class LinearTracker(Tracker):
@@ -69,6 +79,24 @@ class LinearTracker(Tracker):
             Issue(id=n["id"], identifier=n["identifier"], title=n.get("title", ""), description=n.get("description"), state=((n.get("state") or {}).get("name") or ""), priority=n.get("priority"), url=n.get("url"))
             for n in nodes
         ]
+
+    async def fetch_issue_by_identifier(self, identifier: str) -> Issue | None:
+        query = """
+        query($identifier:String!){ issue(identifier:$identifier){id identifier title description priority url state{name}} }
+        """
+        data = await self._graphql({"query": query, "variables": {"identifier": identifier}})
+        n = (data.get("data") or {}).get("issue")
+        if not n:
+            return None
+        return Issue(
+            id=n["id"],
+            identifier=n["identifier"],
+            title=n.get("title", ""),
+            description=n.get("description"),
+            state=((n.get("state") or {}).get("name") or ""),
+            priority=n.get("priority"),
+            url=n.get("url"),
+        )
 
     async def _graphql(self, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": self.api_key, "Content-Type": "application/json"}

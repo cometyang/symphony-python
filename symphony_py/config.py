@@ -25,6 +25,10 @@ class Config:
 
     codex_command: str = "codex app-server"
 
+    state_db_path: str = "./.symphony_py.db"
+    server_host: str = "127.0.0.1"
+    server_port: int | None = None
+
     @staticmethod
     def from_workflow(path: str) -> tuple["Config", str]:
         cfg_raw, prompt = load_workflow(path)
@@ -33,6 +37,8 @@ class Config:
         workspace = cfg_raw.get("workspace", {})
         agent = cfg_raw.get("agent", {})
         codex = cfg_raw.get("codex", {})
+        state = cfg_raw.get("state", {})
+        server = cfg_raw.get("server", {})
 
         cfg = Config(
             tracker_kind=tracker.get("kind", "linear"),
@@ -47,6 +53,9 @@ class Config:
             max_turns=int(agent.get("max_turns", 20)),
             max_retry_backoff_ms=int(agent.get("max_retry_backoff_ms", 300_000)),
             codex_command=codex.get("command", "codex app-server"),
+            state_db_path=_expand_path(state.get("db_path", "./.symphony_py.db")),
+            server_host=server.get("host", "127.0.0.1"),
+            server_port=(int(server["port"]) if server.get("port") is not None else None),
         )
         return cfg, prompt
 

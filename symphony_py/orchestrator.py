@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from .agent_runner import AgentRunner
 from .config import Config
 from .models import Issue, RunEntry
+from .persistence import StateStore
 from .tracker import LinearTracker, MemoryTracker, Tracker
 from .workspace import WorkspaceManager
 
@@ -29,6 +30,7 @@ class Orchestrator:
         self.workspace = WorkspaceManager(config.workspace_root)
         self.tracker = self._make_tracker()
         self.runner = AgentRunner(config.codex_command, config.max_turns)
+        self.store = StateStore(config.state_db_path)
 
     def _make_tracker(self) -> Tracker:
         if self.config.tracker_kind == "memory":
@@ -39,13 +41,27 @@ class Orchestrator:
 
     async def run_forever(self) -> None:
         self.log.info("starting orchestrator")
+        await self.store.init()
         while True:
             await self._tick()
             await asyncio.sleep(self.config.poll_interval_ms / 1000.0)
 
     async def _tick(self) -> None:
+        queued_ids = await self.store.drain_webhook_issue_identifiers()
+        queued_issues: list[Issue] = []
+        for identifier in queued_ids:
+            try:
+                issue = await self.tracker.fetch_issue_by_identifier(identifier)
+                if issue:
+                    queued_issues.append(issue)
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("webhook issue fetch failed for %s: %s", identifier, e)
+
         issues = await self.tracker.fetch_candidate_issues()
-        issues = sorted(issues, key=lambda i: (i.priority if i.priority is not None else 9999, i.identifier))
+        issues = queued_issues + issues
+        # de-duplicate by id and sort by priority
+        uniq: dict[str, Issue] = {i.id: i for i in issues}
+        issues = sorted(uniq.values(), key=lambda i: (i.priority if i.priority is not None else 9999, i.identifier))
 
         self._drain_finished_tasks()
         slots = max(0, self.config.max_concurrent_agents - len(self.state.running))
@@ -69,7 +85,8 @@ class Orchestrator:
 
     async def _run_issue(self, issue: Issue) -> RunEntry:
         workspace, _created = self.workspace.ensure(issue.identifier)
-        entry = RunEntry(issue_id=issue.id, identifier=issue.identifier, workspace=str(workspace))
+        attempt = self.state.retry_attempts.get(issue.id, 0)
+        entry = RunEntry(issue_id=issue.id, identifier=issue.identifier, attempt=attempt, workspace=str(workspace))
         try:
             result = await self.runner.run(issue, str(workspace), self.prompt_template)
             entry.status = "done"
@@ -85,6 +102,15 @@ class Orchestrator:
             self.state.retry_schedule[issue.id] = time.time() + delay_s
             self.log.warning("issue failed: %s attempt=%s retry_in=%ss err=%s", issue.identifier, attempt, int(delay_s), e)
         finally:
+            await self.store.record_run(
+                issue_id=entry.issue_id,
+                identifier=entry.identifier,
+                status=entry.status,
+                attempt=entry.attempt,
+                workspace=entry.workspace,
+                error=entry.error,
+                meta=entry.meta,
+            )
             self.state.running.pop(issue.id, None)
         return entry
 

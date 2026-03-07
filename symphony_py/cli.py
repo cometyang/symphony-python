@@ -4,8 +4,22 @@ import argparse
 import asyncio
 import logging
 
+import uvicorn
+
+from .api import build_app
 from .config import Config
 from .orchestrator import Orchestrator
+
+
+async def _run(cfg: Config, orch: Orchestrator) -> None:
+    tasks = [asyncio.create_task(orch.run_forever())]
+
+    if cfg.server_port is not None:
+        app = build_app(orch)
+        server = uvicorn.Server(uvicorn.Config(app, host=cfg.server_host, port=cfg.server_port, log_level="info"))
+        tasks.append(asyncio.create_task(server.serve()))
+
+    await asyncio.gather(*tasks)
 
 
 def main() -> None:
@@ -17,7 +31,7 @@ def main() -> None:
 
     cfg, prompt = Config.from_workflow(args.workflow)
     orch = Orchestrator(cfg, prompt)
-    asyncio.run(orch.run_forever())
+    asyncio.run(_run(cfg, orch))
 
 
 if __name__ == "__main__":
